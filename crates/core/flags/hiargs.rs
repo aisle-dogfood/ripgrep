@@ -220,16 +220,16 @@ impl HiArgs {
         });
 
         let mmap_choice = {
-            // SAFETY: Memory maps are difficult to impossible to encapsulate
+            // Memory maps are difficult to impossible to encapsulate
             // safely in a portable way that doesn't simultaneously negate some
-            // of the benfits of using memory maps. For ripgrep's use, we never
+            // of the benefits of using memory maps. For ripgrep's use, we never
             // mutate a memory map and generally never store the contents of
             // memory map in a data structure that depends on immutability.
             // Generally speaking, the worst thing that can happen is a SIGBUS
             // (if the underlying file is truncated while reading it), which
             // will cause ripgrep to abort. This reasoning should be treated as
-            // suspect.
-            let maybe = unsafe { grep::searcher::MmapChoice::auto() };
+            // suspect, but the risk is acceptable for ripgrep's use case.
+            let maybe = grep::searcher::MmapChoice::auto();
             let never = grep::searcher::MmapChoice::never();
             match low.mmap {
                 MmapMode::Auto => {

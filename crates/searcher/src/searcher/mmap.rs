@@ -34,19 +34,23 @@ impl MmapChoice {
     /// If memory maps are unavailable or cannot be used for a specific input,
     /// then normal OS read calls are used instead.
     ///
-    /// # Safety
+    /// # Safety Considerations
     ///
-    /// This constructor is not safe because there is no obvious way to
-    /// encapsulate the safety of file backed memory maps on all platforms
-    /// without simultaneously negating some or all of their benefits.
+    /// When memory maps are enabled, there are inherent safety risks because
+    /// there is no obvious way to encapsulate the safety of file backed memory
+    /// maps on all platforms without simultaneously negating some or all of
+    /// their benefits.
     ///
-    /// The specific contract the caller is required to uphold isn't precise,
-    /// but it basically amounts to something like, "the caller guarantees that
-    /// the underlying file won't be mutated." This, of course, isn't feasible
-    /// in many environments. However, command line tools may still decide to
-    /// take the risk of, say, a `SIGBUS` occurring while attempting to read a
-    /// memory map.
-    pub unsafe fn auto() -> MmapChoice {
+    /// The caller should be aware that using memory maps requires that the
+    /// underlying file won't be mutated during the memory map's lifetime.
+    /// This, of course, isn't feasible in many environments. However, command
+    /// line tools may still decide to take the risk of, say, a `SIGBUS`
+    /// occurring while attempting to read a memory map if the file is
+    /// truncated or modified.
+    ///
+    /// The actual unsafe operations occur when the memory map is created,
+    /// not when this choice is configured.
+    pub fn auto() -> MmapChoice {
         MmapChoice(MmapChoiceImpl::Auto)
     }
 
