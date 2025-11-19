@@ -54,6 +54,7 @@ struct Config {
     separator_field_context: Arc<Vec<u8>>,
     separator_path: Option<u8>,
     path_terminator: Option<u8>,
+    escape_control: bool,
 }
 
 impl Default for Config {
@@ -79,6 +80,7 @@ impl Default for Config {
             separator_field_context: Arc::new(b"-".to_vec()),
             separator_path: None,
             path_terminator: None,
+            escape_control: false,
         }
     }
 }
@@ -459,6 +461,19 @@ impl StandardBuilder {
         terminator: Option<u8>,
     ) -> &mut StandardBuilder {
         self.config.path_terminator = terminator;
+        self
+    }
+
+    /// Enable escaping of ANSI control sequences in output.
+    ///
+    /// When enabled, this will escape ANSI control sequences (including ESC
+    /// sequences) in all output, including file content, separators, and
+    /// replacement text. This prevents terminal control sequence injection
+    /// attacks when processing untrusted content.
+    ///
+    /// By default, this is disabled to preserve raw output behavior.
+    pub fn escape_control(&mut self, yes: bool) -> &mut StandardBuilder {
+        self.config.escape_control = yes;
         self
     }
 }
@@ -1431,17 +1446,19 @@ impl<'a, M: Matcher, W: WriteColor> StandardImpl<'a, M, W> {
     }
 
     fn write_spec(&self, spec: &ColorSpec, buf: &[u8]) -> io::Result<()> {
+        let escaped_buf = self.escape_control_sequences(buf);
         let mut wtr = self.wtr().borrow_mut();
         wtr.set_color(spec)?;
-        wtr.write_all(buf)?;
+        wtr.write_all(&escaped_buf)?;
         wtr.reset()?;
         Ok(())
     }
 
     fn write_path(&self, path: &PrinterPath) -> io::Result<()> {
+        let escaped_path = self.escape_control_sequences(path.as_bytes());
         let mut wtr = self.wtr().borrow_mut();
         wtr.set_color(self.config().colors.path())?;
-        wtr.write_all(path.as_bytes())?;
+        wtr.write_all(&escaped_path)?;
         wtr.reset()
     }
 
@@ -1517,7 +1534,8 @@ impl<'a, M: Matcher, W: WriteColor> StandardImpl<'a, M, W> {
     }
 
     fn write(&self, buf: &[u8]) -> io::Result<()> {
-        self.wtr().borrow_mut().write_all(buf)
+        let escaped_buf = self.escape_control_sequences(buf);
+        self.wtr().borrow_mut().write_all(&escaped_buf)
     }
 
     fn trim_line_terminator(&self, buf: &[u8], line: &mut Match) {
@@ -1585,6 +1603,37 @@ impl<'a, M: Matcher, W: WriteColor> StandardImpl<'a, M, W> {
         }
         let lineterm = self.searcher.line_terminator();
         *range = trim_ascii_prefix(lineterm, slice, *range)
+    }
+
+    /// Escape ANSI control sequences in the given bytes.
+    ///
+    /// This function escapes control characters that could be used for terminal
+    /// manipulation, including the ESC character (\x1b) and other control
+    /// characters. This prevents terminal control sequence injection attacks.
+    fn escape_control_sequences(&self, buf: &[u8]) -> Vec<u8> {
+        if !self.config().escape_control {
+            return buf.to_vec();
+        }
+
+        let mut escaped = Vec::new();
+        for &byte in buf {
+            match byte {
+                // ESC character - the primary vector for ANSI escape sequences
+                0x1b => {
+                    escaped.extend_from_slice(b"\\x1b");
+                }
+                // Other control characters that could be problematic
+                // This includes bell (0x07) and other control characters
+                0x00..=0x08 | 0x0e..=0x1f | 0x7f => {
+                    escaped.extend_from_slice(format!("\\x{:02x}", byte).as_bytes());
+                }
+                // Normal characters pass through unchanged
+                _ => {
+                    escaped.push(byte);
+                }
+            }
+        }
+        escaped
     }
 }
 
