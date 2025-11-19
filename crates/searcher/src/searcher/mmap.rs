@@ -74,10 +74,14 @@ impl MmapChoice {
             // I guess memory maps on macOS aren't great. Should re-evaluate.
             return None;
         }
-        // SAFETY: This is acceptable because the only way `MmapChoiceImpl` can
-        // be `Auto` is if the caller invoked the `auto` constructor, which
-        // is itself not safe. Thus, this is a propagation of the caller's
-        // assertion that using memory maps is safe.
+        // SAFETY: Memory mapping is only enabled when MmapChoiceImpl::Auto is set,
+        // which can only be created through the unsafe `auto()` constructor.
+        // That constructor requires the caller to guarantee that the underlying
+        // file will not be mutated during the lifetime of the memory map.
+        // We propagate that safety contract here: the caller of `auto()` has
+        // promised that the file is safe to memory map, so this unsafe call
+        // to Mmap::map is safe under that same contract.
+        debug_assert!(matches!(self.0, MmapChoiceImpl::Auto));
         match unsafe { Mmap::map(file) } {
             Ok(mmap) => Some(mmap),
             Err(err) => {
