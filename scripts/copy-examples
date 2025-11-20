@@ -3,6 +3,7 @@
 from __future__ import absolute_import, division, print_function
 import argparse
 import codecs
+import os
 import os.path
 import re
 
@@ -28,6 +29,22 @@ if __name__ == '__main__':
             continue
 
         code = '\n'.join(RE_STRIP_COMMENT.sub('', line) for line in codelines)
-        fpath = os.path.join(args.example_dir, m.group(1))
+        
+        # Sanitize the filename to prevent path traversal
+        filename = m.group(1)
+        # Remove any path separators and normalize
+        filename = os.path.basename(filename)
+        # Ensure filename is not empty and doesn't start with dots
+        if not filename or filename.startswith('.'):
+            continue
+        
+        # Construct the safe file path
+        fpath = os.path.join(args.example_dir, filename)
+        # Verify the resolved path is within the example directory
+        example_dir_abs = os.path.abspath(args.example_dir)
+        fpath_abs = os.path.abspath(fpath)
+        if not fpath_abs.startswith(example_dir_abs + os.sep):
+            continue
+            
         with codecs.open(fpath, mode='w+', encoding='utf-8') as f:
             print(code, file=f)
