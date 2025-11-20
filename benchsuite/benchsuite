@@ -6,6 +6,7 @@ benchsuite is a benchmark runner for comparing command line search tools.
 
 import argparse
 import csv
+import hashlib
 import os
 import os.path as path
 from multiprocessing import cpu_count
@@ -30,6 +31,11 @@ SUBTITLES_EN_URL = 'https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2016/mono/en
 SUBTITLES_RU_NAME = 'ru.txt'
 SUBTITLES_RU_NAME_GZ = '%s.gz' % SUBTITLES_RU_NAME
 SUBTITLES_RU_URL = 'https://object.pouta.csc.fi/OPUS-OpenSubtitles/v2016/mono/ru.txt.gz'  # noqa
+
+# Expected SHA256 checksums for subtitle files (these should be obtained from a trusted source)
+# TODO: Replace these placeholder checksums with actual checksums of legitimate files
+SUBTITLES_EN_SHA256 = 'PLACEHOLDER_EN_CHECKSUM_REPLACE_WITH_ACTUAL_SHA256_OF_LEGITIMATE_FILE'
+SUBTITLES_RU_SHA256 = 'PLACEHOLDER_RU_CHECKSUM_REPLACE_WITH_ACTUAL_SHA256_OF_LEGITIMATE_FILE'
 
 LINUX_DIR = 'linux'
 LINUX_CLONE = 'https://github.com/BurntSushi/linux'
@@ -1056,6 +1062,27 @@ def has_linux(suite_dir):
     return path.exists(path.join(checkout_dir, 'vmlinux'))
 
 
+def verify_file_checksum(file_path, expected_checksum):
+    '''Verify the SHA256 checksum of a file.
+    
+    :param str file_path: Path to the file to verify
+    :param str expected_checksum: Expected SHA256 checksum in hexadecimal
+    :returns: True if checksum matches, False otherwise
+    :rtype: bool
+    '''
+    if not os.path.exists(file_path):
+        return False
+    
+    sha256_hash = hashlib.sha256()
+    with open(file_path, 'rb') as f:
+        # Read file in chunks to handle large files efficiently
+        for chunk in iter(lambda: f.read(4096), b''):
+            sha256_hash.update(chunk)
+    
+    actual_checksum = sha256_hash.hexdigest()
+    return actual_checksum == expected_checksum
+
+
 def download_subtitles_en(suite_dir):
     'Download and decompress English subtitles.'
     subtitle_dir = path.join(suite_dir, SUBTITLES_DIR)
@@ -1068,6 +1095,18 @@ def download_subtitles_en(suite_dir):
     if not os.path.exists(en_path):
         if not os.path.exists(en_path_gz):
             run_cmd(['curl', '-LO', SUBTITLES_EN_URL], cwd=subtitle_dir)
+        
+        # Verify the integrity of the downloaded file before decompressing
+        if not verify_file_checksum(en_path_gz, SUBTITLES_EN_SHA256):
+            # Remove the potentially corrupted file
+            if os.path.exists(en_path_gz):
+                os.remove(en_path_gz)
+            raise RuntimeError(
+                f'Checksum verification failed for {en_path_gz}. '
+                f'The downloaded file may be corrupted or tampered with. '
+                f'Expected SHA256: {SUBTITLES_EN_SHA256}'
+            )
+        
         run_cmd(['gunzip', en_path_gz])
     if not os.path.exists(en_path_sample):
         # Get a sample roughly the same size as the Russian corpus so that
@@ -1095,6 +1134,18 @@ def download_subtitles_ru(suite_dir):
     if not os.path.exists(ru_path):
         if not os.path.exists(ru_path_gz):
             run_cmd(['curl', '-LO', SUBTITLES_RU_URL], cwd=subtitle_dir)
+        
+        # Verify the integrity of the downloaded file before decompressing
+        if not verify_file_checksum(ru_path_gz, SUBTITLES_RU_SHA256):
+            # Remove the potentially corrupted file
+            if os.path.exists(ru_path_gz):
+                os.remove(ru_path_gz)
+            raise RuntimeError(
+                f'Checksum verification failed for {ru_path_gz}. '
+                f'The downloaded file may be corrupted or tampered with. '
+                f'Expected SHA256: {SUBTITLES_RU_SHA256}'
+            )
+        
         run_cmd(['gunzip', ru_path_gz])
 
 
