@@ -350,10 +350,13 @@ $ guix install ripgrep
 
 If you're a **Debian** user (or a user of a Debian derivative like **Ubuntu**),
 then ripgrep can be installed using a binary `.deb` file provided in each
-[ripgrep release](https://github.com/BurntSushi/ripgrep/releases).
+[ripgrep release](https://github.com/BurntSushi/ripgrep/releases). For security,
+always verify the integrity of downloaded packages before installation:
 
 ```
 $ curl -LO https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep_14.1.1-1_amd64.deb
+$ curl -LO https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep_14.1.1-1_amd64.deb.sha256
+$ sha256sum -c ripgrep_14.1.1-1_amd64.deb.sha256
 $ sudo dpkg -i ripgrep_14.1.1-1_amd64.deb
 ```
 
