@@ -62,7 +62,15 @@ impl MmapChoice {
     /// If this does attempt to open a memory map and it fails, then `None`
     /// is returned and the corresponding error (along with the file path, if
     /// present) is logged at the debug level.
-    pub(crate) fn open(
+    ///
+    /// # Safety
+    ///
+    /// This method is unsafe when memory maps are enabled (i.e., when this
+    /// `MmapChoice` was created via `auto()`). The caller must ensure that
+    /// the underlying file will not be modified during the lifetime of the
+    /// returned memory map, as this could result in undefined behavior
+    /// including potential SIGBUS errors.
+    pub(crate) unsafe fn open(
         &self,
         file: &File,
         path: Option<&Path>,
@@ -74,10 +82,9 @@ impl MmapChoice {
             // I guess memory maps on macOS aren't great. Should re-evaluate.
             return None;
         }
-        // SAFETY: This is acceptable because the only way `MmapChoiceImpl` can
-        // be `Auto` is if the caller invoked the `auto` constructor, which
-        // is itself not safe. Thus, this is a propagation of the caller's
-        // assertion that using memory maps is safe.
+        // SAFETY: The caller of this unsafe method has guaranteed that the
+        // file will not be modified during the lifetime of the memory map.
+        // This safety contract is propagated from the caller.
         match unsafe { Mmap::map(file) } {
             Ok(mmap) => Some(mmap),
             Err(err) => {

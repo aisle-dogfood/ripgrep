@@ -686,7 +686,10 @@ impl Searcher {
         M: Matcher,
         S: Sink,
     {
-        if let Some(mmap) = self.config.mmap.open(file, path) {
+        // SAFETY: The mmap configuration was created by the caller, and if it
+        // was created with `auto()`, the caller has guaranteed that the file
+        // will not be modified during the search operation.
+        if let Some(mmap) = unsafe { self.config.mmap.open(file, path) } {
             log::trace!("{:?}: searching via memory map", path);
             return self.search_slice(matcher, &mmap, write_to);
         }
