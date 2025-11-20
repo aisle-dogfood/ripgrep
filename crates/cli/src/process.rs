@@ -1,6 +1,7 @@
 use std::{
     io::{self, Read},
     process,
+    time::{Duration, Instant},
 };
 
 /// An error that can occur while running a command and reading its output.
@@ -16,6 +17,8 @@ pub struct CommandError {
 enum CommandErrorKind {
     Io(io::Error),
     Stderr(Vec<u8>),
+    Timeout,
+    OutputTooLarge,
 }
 
 impl CommandError {
@@ -27,6 +30,16 @@ impl CommandError {
     /// Create an error from the contents of stderr (which may be empty).
     pub(crate) fn stderr(bytes: Vec<u8>) -> CommandError {
         CommandError { kind: CommandErrorKind::Stderr(bytes) }
+    }
+
+    /// Create a timeout error.
+    pub(crate) fn timeout() -> CommandError {
+        CommandError { kind: CommandErrorKind::Timeout }
+    }
+
+    /// Create an output too large error.
+    pub(crate) fn output_too_large() -> CommandError {
+        CommandError { kind: CommandErrorKind::OutputTooLarge }
     }
 
     /// Returns true if and only if this error has empty data from stderr.
@@ -58,6 +71,12 @@ impl std::fmt::Display for CommandError {
                     )
                 }
             }
+            CommandErrorKind::Timeout => {
+                write!(f, "command timed out")
+            }
+            CommandErrorKind::OutputTooLarge => {
+                write!(f, "command output too large")
+            }
         }
     }
 }
@@ -75,14 +94,34 @@ impl From<CommandError> for io::Error {
             CommandErrorKind::Stderr(_) => {
                 io::Error::new(io::ErrorKind::Other, cmderr)
             }
+            CommandErrorKind::Timeout => {
+                io::Error::new(io::ErrorKind::TimedOut, cmderr)
+            }
+            CommandErrorKind::OutputTooLarge => {
+                io::Error::new(io::ErrorKind::Other, cmderr)
+            }
         }
     }
 }
 
 /// Configures and builds a streaming reader for process output.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct CommandReaderBuilder {
     async_stderr: bool,
+    timeout: Option<Duration>,
+    max_stderr_bytes: Option<usize>,
+    max_stdout_bytes: Option<usize>,
+}
+
+impl Default for CommandReaderBuilder {
+    fn default() -> Self {
+        CommandReaderBuilder {
+            async_stderr: true,
+            timeout: Some(Duration::from_secs(30)), // Default 30 second timeout
+            max_stderr_bytes: Some(1024 * 1024), // Default 1MB stderr limit
+            max_stdout_bytes: Some(100 * 1024 * 1024), // Default 100MB stdout limit
+        }
+    }
 }
 
 impl CommandReaderBuilder {
@@ -110,11 +149,19 @@ impl CommandReaderBuilder {
             .stderr(process::Stdio::piped())
             .spawn()?;
         let stderr = if self.async_stderr {
-            StderrReader::r#async(child.stderr.take().unwrap())
+            StderrReader::r#async(child.stderr.take().unwrap(), self.max_stderr_bytes)
         } else {
             StderrReader::sync(child.stderr.take().unwrap())
         };
-        Ok(CommandReader { child, stderr, eof: false })
+        Ok(CommandReader { 
+            child, 
+            stderr, 
+            eof: false,
+            start_time: Instant::now(),
+            timeout: self.timeout,
+            max_stdout_bytes: self.max_stdout_bytes,
+            bytes_read: 0,
+        })
     }
 
     /// When enabled, the reader will asynchronously read the contents of the
@@ -131,6 +178,33 @@ impl CommandReaderBuilder {
     /// This is enabled by default.
     pub fn async_stderr(&mut self, yes: bool) -> &mut CommandReaderBuilder {
         self.async_stderr = yes;
+        self
+    }
+
+    /// Set the timeout for command execution.
+    /// 
+    /// If set to None, no timeout will be enforced. If set to Some(duration),
+    /// the command will be terminated if it runs longer than the specified duration.
+    pub fn timeout(&mut self, timeout: Option<Duration>) -> &mut CommandReaderBuilder {
+        self.timeout = timeout;
+        self
+    }
+
+    /// Set the maximum number of bytes to read from stderr.
+    /// 
+    /// If set to None, no limit will be enforced. If set to Some(bytes),
+    /// stderr reading will be terminated if it exceeds the specified limit.
+    pub fn max_stderr_bytes(&mut self, max_bytes: Option<usize>) -> &mut CommandReaderBuilder {
+        self.max_stderr_bytes = max_bytes;
+        self
+    }
+
+    /// Set the maximum number of bytes to read from stdout.
+    /// 
+    /// If set to None, no limit will be enforced. If set to Some(bytes),
+    /// stdout reading will be terminated if it exceeds the specified limit.
+    pub fn max_stdout_bytes(&mut self, max_bytes: Option<usize>) -> &mut CommandReaderBuilder {
+        self.max_stdout_bytes = max_bytes;
         self
     }
 }
@@ -175,6 +249,14 @@ pub struct CommandReader {
     /// set and we close the reader, then we anticipate a pipe error when
     /// reaping the child process and silence it.
     eof: bool,
+    /// The time when the command was started, used for timeout checking.
+    start_time: Instant,
+    /// Optional timeout for the command execution.
+    timeout: Option<Duration>,
+    /// Optional maximum number of bytes to read from stdout.
+    max_stdout_bytes: Option<usize>,
+    /// Number of bytes read from stdout so far.
+    bytes_read: usize,
 }
 
 impl CommandReader {
@@ -253,16 +335,52 @@ impl Drop for CommandReader {
 
 impl io::Read for CommandReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        // Check timeout
+        if let Some(timeout) = self.timeout {
+            if self.start_time.elapsed() > timeout {
+                // Kill the child process
+                let _ = self.child.kill();
+                return Err(io::Error::from(CommandError::timeout()));
+            }
+        }
+
         let stdout = match self.child.stdout {
             None => return Ok(0),
             Some(ref mut stdout) => stdout,
         };
-        let nread = stdout.read(buf)?;
-        if nread == 0 {
-            self.eof = true;
-            self.close().map(|_| 0)
+
+        // Check stdout size limit before reading
+        if let Some(max_bytes) = self.max_stdout_bytes {
+            if self.bytes_read >= max_bytes {
+                // Kill the child process
+                let _ = self.child.kill();
+                return Err(io::Error::from(CommandError::output_too_large()));
+            }
+            
+            // Limit the read size to not exceed the maximum
+            let remaining = max_bytes - self.bytes_read;
+            let read_size = std::cmp::min(buf.len(), remaining);
+            let limited_buf = &mut buf[..read_size];
+            
+            let nread = stdout.read(limited_buf)?;
+            self.bytes_read += nread;
+            
+            if nread == 0 {
+                self.eof = true;
+                self.close().map(|_| 0)
+            } else {
+                Ok(nread)
+            }
         } else {
-            Ok(nread)
+            let nread = stdout.read(buf)?;
+            self.bytes_read += nread;
+            
+            if nread == 0 {
+                self.eof = true;
+                self.close().map(|_| 0)
+            } else {
+                Ok(nread)
+            }
         }
     }
 }
@@ -277,9 +395,9 @@ enum StderrReader {
 
 impl StderrReader {
     /// Create a reader for stderr that reads contents asynchronously.
-    fn r#async(mut stderr: process::ChildStderr) -> StderrReader {
+    fn r#async(mut stderr: process::ChildStderr, max_bytes: Option<usize>) -> StderrReader {
         let handle =
-            std::thread::spawn(move || stderr_to_command_error(&mut stderr));
+            std::thread::spawn(move || stderr_to_command_error(&mut stderr, max_bytes));
         StderrReader::Async(Some(handle))
     }
 
@@ -301,16 +419,42 @@ impl StderrReader {
                 handle.join().expect("stderr reading thread does not panic")
             }
             StderrReader::Sync(ref mut stderr) => {
-                stderr_to_command_error(stderr)
+                stderr_to_command_error(stderr, None)
             }
         }
     }
 }
 
-fn stderr_to_command_error(stderr: &mut process::ChildStderr) -> CommandError {
+fn stderr_to_command_error(stderr: &mut process::ChildStderr, max_bytes: Option<usize>) -> CommandError {
     let mut bytes = vec![];
-    match stderr.read_to_end(&mut bytes) {
-        Ok(_) => CommandError::stderr(bytes),
-        Err(err) => CommandError::io(err),
+    
+    if let Some(max) = max_bytes {
+        // Read with size limit using a buffer approach
+        let mut buffer = [0; 8192];
+        let mut total_read = 0;
+        
+        loop {
+            let remaining = max.saturating_sub(total_read);
+            if remaining == 0 {
+                return CommandError::output_too_large();
+            }
+            
+            let to_read = std::cmp::min(buffer.len(), remaining);
+            match stderr.read(&mut buffer[..to_read]) {
+                Ok(0) => break, // EOF
+                Ok(n) => {
+                    bytes.extend_from_slice(&buffer[..n]);
+                    total_read += n;
+                }
+                Err(err) => return CommandError::io(err),
+            }
+        }
+        CommandError::stderr(bytes)
+    } else {
+        // Read without limit (original behavior)
+        match stderr.read_to_end(&mut bytes) {
+            Ok(_) => CommandError::stderr(bytes),
+            Err(err) => CommandError::io(err),
+        }
     }
 }
