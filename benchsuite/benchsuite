@@ -1024,10 +1024,21 @@ def require(suite_dir, *names):
 
     If any dependency doesn't exist, then fail with an error message.
     '''
+    # Safe mapping of allowed dependency checkers to prevent arbitrary code execution
+    dependency_checkers = {
+        'linux': has_linux,
+        'subtitles_en': has_subtitles_en,
+        'subtitles_ru': has_subtitles_ru,
+    }
+    
     errs = []
     for name in names:
         fun_name = name.replace('-', '_')
-        if not globals()['has_%s' % fun_name](suite_dir):
+        checker = dependency_checkers.get(fun_name)
+        if checker is None:
+            # Unknown dependency type
+            raise KeyError("Unknown dependency checker: has_%s" % fun_name)
+        if not checker(suite_dir):
             errs.append(name)
     if len(errs) > 0:
         raise MissingDependencies(errs)
