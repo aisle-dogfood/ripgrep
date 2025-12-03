@@ -6,6 +6,7 @@ benchsuite is a benchmark runner for comparing command line search tools.
 
 import argparse
 import csv
+import inspect
 import os
 import os.path as path
 from multiprocessing import cpu_count
@@ -1150,21 +1151,23 @@ def collect_benchmarks(suite_dir, filter_pat=None,
         emitted to stderr and it is not yielded.
     '''
     benchmarks = []
-    for global_name in globals():
-        if not global_name.startswith('bench_'):
+    # Get all members of the current module safely using inspect
+    current_module = sys.modules[__name__]
+    for member_name, member_obj in inspect.getmembers(current_module):
+        # Only process callable objects (functions) with names starting with 'bench_'
+        if not callable(member_obj) or not member_name.startswith('bench_'):
             continue
-        name = re.sub('^bench_', '', global_name)
+        name = re.sub('^bench_', '', member_name)
         if filter_pat is not None and not re.search(filter_pat, name):
             continue
         try:
-            fun = globals()[global_name]
-            benchmark = fun(suite_dir)
+            benchmark = member_obj(suite_dir)
             benchmark.name = name
             benchmark.warmup_count = warmup_iter
             benchmark.count = bench_iter
             benchmark.allow_missing_commands = allow_missing_commands
             benchmark.disabled_cmds = disabled_cmds
-            benchmark.order = fun.__code__.co_firstlineno
+            benchmark.order = member_obj.__code__.co_firstlineno
             benchmark.raise_if_missing()
         except MissingDependencies as e:
             eprint(
