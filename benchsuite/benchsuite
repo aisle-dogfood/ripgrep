@@ -1018,21 +1018,6 @@ def run_cmd(cmd, *args, **kwargs):
     return subprocess.run(cmd, *args, **kwargs)
 
 
-def require(suite_dir, *names):
-    '''
-    Declare a dependency on the given names for a benchmark.
-
-    If any dependency doesn't exist, then fail with an error message.
-    '''
-    errs = []
-    for name in names:
-        fun_name = name.replace('-', '_')
-        if not globals()['has_%s' % fun_name](suite_dir):
-            errs.append(name)
-    if len(errs) > 0:
-        raise MissingDependencies(errs)
-
-
 def download_linux(suite_dir):
     'Download and build the Linux kernel.'
     checkout_dir = path.join(suite_dir, LINUX_DIR)
@@ -1102,6 +1087,33 @@ def has_subtitles_ru(suite_dir):
     'Returns true if Russian subtitles have been downloaded.'
     subtitle_dir = path.join(suite_dir, SUBTITLES_DIR)
     return path.exists(path.join(subtitle_dir, SUBTITLES_RU_NAME))
+
+
+# Safe registry mapping dependency names to their checker functions
+# This prevents arbitrary code execution via globals() lookup
+DEPENDENCY_CHECKERS = {
+    'linux': has_linux,
+    'subtitles-en': has_subtitles_en,
+    'subtitles-ru': has_subtitles_ru,
+}
+
+
+def require(suite_dir, *names):
+    '''
+    Declare a dependency on the given names for a benchmark.
+
+    If any dependency doesn't exist, then fail with an error message.
+    '''
+    errs = []
+    for name in names:
+        checker = DEPENDENCY_CHECKERS.get(name)
+        if checker is None:
+            # Unknown dependency name - treat as missing
+            errs.append(name)
+        elif not checker(suite_dir):
+            errs.append(name)
+    if len(errs) > 0:
+        raise MissingDependencies(errs)
 
 
 def download(suite_dir, choices):
